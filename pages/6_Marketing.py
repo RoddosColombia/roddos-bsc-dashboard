@@ -1,5 +1,5 @@
 """Marketing: funnel por canal y campaña (lead → solicitud → aprobado → compra) y ventas mes a mes
-(todas las ventas de Facturación por mes de venta, con su origen).
+(motos con factura —Facturación + Plan separe— por mes de factura, con su origen).
 
 Solo lee los totales que calcula funnel/ejecutar.py cada día (bsc_dashboard.funnel_resumen).
 No hay datos personales en esta página.
@@ -33,7 +33,7 @@ if not resumen:
 
 generado = resumen["generado_en"] - dt.timedelta(hours=5)
 st.caption(f"Actualizado el {generado:%d/%m/%Y a las %H:%M} (hora Colombia) · datos desde el "
-           f"{resumen['desde'] - dt.timedelta(hours=5):%d/%m/%Y}. Fuentes: Inventario 2026 (Facturación), "
+           f"{resumen['desde'] - dt.timedelta(hours=5):%d/%m/%Y}. Fuentes: Inventario 2026 (Facturación y Plan separe), "
            "solicitudes de roddos.com y conversaciones de WhatsApp, Instagram y Messenger de CRM-RODDOS.")
 
 NOMBRE_MES = {"01": "ene", "02": "feb", "03": "mar", "04": "abr", "05": "may", "06": "jun",
@@ -120,7 +120,7 @@ with c2:
 with c3:
     kpi("Aprobados", num(tot_apr), sub=f"{pct(tot_apr, tot_sol)} de las solicitudes")
 with c4:
-    kpi("Ventas del mes", num(tot_ventas), sub="todas las de Facturación, por fecha de venta",
+    kpi("Ventas del mes", num(tot_ventas), sub="motos con factura (Facturación + Plan separe)",
         valor_color=VERDE)
 with c5:
     kpi("Solicitudes que compraron", num(tot_com), sub=f"{pct(tot_com, tot_sol)} de las solicitudes del mes",
@@ -129,16 +129,24 @@ with c6:
     kpi("Solicitudes sin origen", pct(sin_origen, tot_sol),
         sub="no se sabe de dónde llegaron (meta: bajar)", valor_color=MUT)
 
-st.caption("**Ventas del mes** = todas las motos con «Fecha venta» en el mes (pestaña Facturación del Inventario), "
+st.caption("**Ventas del mes** = motos con número de factura y fecha de factura en el mes, de las pestañas Facturación "
+           "y Plan separe del Inventario (cada factura una sola vez), "
            "aunque la solicitud se haya hecho antes. **Solicitudes que compraron** = de las solicitudes hechas en "
            "el mes, cuántas ya compraron: mide la calidad de las solicitudes y en los meses recientes todavía "
            "puede subir, porque hay gente aprobada que compra días o semanas después.")
 
-ilegibles = avisos.get("fechas_venta_ilegibles", 0)
-if ilegibles:
-    st.warning(f"⚠️ {ilegibles} fila(s) de Facturación tienen algo escrito en «Fecha venta» que no es una fecha "
-               "válida: esas ventas **no se están contando**. Corrígelas en el Inventario (formato fecha) y se "
-               "sumarán en el cálculo del día siguiente.")
+sin_fecha = avisos.get("facturas_sin_fecha", 0)
+if sin_fecha:
+    st.warning(f"⚠️ {sin_fecha} factura(s) de Facturación no tienen una «Fecha Factura» válida: esas ventas **no se "
+               "están contando**. Corrígelas en el Inventario (formato fecha) y se sumarán en el cálculo del día siguiente.")
+sin_factura = avisos.get("ventas_sin_factura", 0)
+if sin_factura:
+    st.info(f"ℹ️ {sin_factura} fila(s) de Facturación tienen «Fecha venta» pero todavía no tienen número de factura: "
+            "no cuentan como venta hasta que se facturen.")
+repetidas = avisos.get("facturas_repetidas", 0)
+if repetidas:
+    st.caption(f"{repetidas} factura(s) aparecen más de una vez (en Facturación y Plan separe, o repetidas): se "
+               "cuentan una sola vez.")
 
 # ---------------------------------------------------------------- ventas por mes de venta
 st.subheader("¿De dónde salen las ventas del mes?")
@@ -164,8 +172,10 @@ else:
                              textfont=dict(size=13, color="#EEF2F4")))
     fig.update_yaxes(range=[0, max(totales.max(), 1) * 1.2])
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-    st.caption("Ventas por **mes de venta**, todos los meses (no depende del filtro). El total de cada mes debe "
-               "coincidir con «Motos vendidas» del Dashboard del Inventario (columna Fecha venta).")
+    plan = int(sum(f.get("ventas_plan_separe", 0) for f in resumen["calidad"] if f["mes"] in elegidos))
+    st.caption("Motos con factura por **mes de factura**, todos los meses (no depende del filtro). Cuadra con «Motos "
+               "facturadas» del Dashboard del Inventario más las facturas que solo están en Plan separe"
+               + (f" ({plan} en los meses elegidos)." if plan else "."))
 
     if ventas.empty:
         st.caption("Sin ventas en los meses elegidos.")
@@ -194,14 +204,14 @@ else:
                                   "Más de 30 días": pct(int((dias > 30).sum()), n)})
                 dem = pd.DataFrame(filas)
                 st.dataframe(dem, hide_index=True, use_container_width=True, height=alto(dem))
-                st.caption("Días entre la solicitud en roddos.com y la fecha de venta. Sirve para saber cuándo "
+                st.caption("Días entre la solicitud en roddos.com y la fecha de factura. Sirve para saber cuándo "
                            "un mes ya está «cerrado» en la vista por solicitud.")
 
 # ---------------------------------------------------------------- conversión por canal
 st.subheader("¿Qué canal convierte en venta?")
 vista = st.radio("Ver por", ["Mes de la venta (todas las ventas)", "Mes de la solicitud (conversión)"],
                  horizontal=True, key="mk_vista",
-                 help="Mes de la venta: las ventas de Facturación repartidas por el canal que las trajo. "
+                 help="Mes de la venta: las motos facturadas repartidas por el canal que las trajo. "
                       "Mes de la solicitud: de las solicitudes de cada canal, cuántas se aprueban y compran.")
 
 if vista.startswith("Mes de la venta"):

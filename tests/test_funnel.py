@@ -61,13 +61,25 @@ def test_la_lista_desplegable_tiene_10_opciones():
 
 # ---------------------------------------------------------------- Facturación
 
-def _xlsx(filas, encabezado=("Fecha venta", "Cliente", "# Documento", "Celular", "Canal venta")):
+ENC_FAC = ("Fac No", "Fecha Factura", "Fecha venta", "Cliente", "# Documento", "Celular", "Canal venta")
+ENC_PLAN = ("Crédito", "Cliente", "Tipo doc", "Documento", "Fecha registro (venta)", "Celular", "Canal de Venta")
+
+
+def _xlsx(filas, encabezado=ENC_FAC, plan=None):
+    """Inventario de mentiras: pestaña Facturación y, si se pide, Plan separe (con título arriba, como el real)."""
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Facturación"
     ws.append(list(encabezado))
     for f in filas:
         ws.append(list(f))
+    if plan is not None:
+        ps = wb.create_sheet("Plan separe")
+        ps.append([None, "Plan separe · flujo comercial"])
+        ps.append([])
+        ps.append(list(ENC_PLAN))
+        for f in plan:
+            ps.append(list(f))
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -75,16 +87,19 @@ def _xlsx(filas, encabezado=("Fecha venta", "Cliente", "# Documento", "Celular",
 
 def test_facturacion_se_lee_sin_nombres():
     contenido = _xlsx([
-        (dt.datetime(2026, 9, 3), "Ana Pérez", 1023456789, "+57 300 123 4567", "REFERIDO/JUAN"),
-        ("28/09/2026", "Luis", "79.123.456", 573101234567, "PAUTA"),   # fecha escrita a mano (día/mes)
-        (None, "Sin fecha", 111, 3001112233, "PAUTA"),                  # sin fecha: no es venta
-        (dt.datetime(2026, 10, 1), "X", None, "12345", ""),
+        ("FE101", dt.datetime(2026, 9, 3), dt.datetime(2026, 9, 1), "Ana Pérez", 1023456789, "+57 300 123 4567", "REFERIDO/JUAN"),
+        ("fe-102", "28/09/2026", None, "Luis", "79.123.456", 573101234567, "PAUTA"),  # fecha escrita a mano (día/mes)
+        (None, None, dt.datetime(2026, 9, 5), "Sin factura", 111, 3001112233, "PAUTA"),  # sin factura: no es venta
+        ("FE104", None, dt.datetime(2026, 10, 1), "X", None, "12345", ""),           # sin fecha de factura: usa la de venta
     ])
-    v = inventario.leer_ventas(contenido)
+    avisos = {}
+    v = inventario.leer_ventas(contenido, avisos)
     assert [x["fecha"] for x in v] == [dt.date(2026, 9, 3), dt.date(2026, 9, 28), dt.date(2026, 10, 1)]
+    assert [x["factura"] for x in v] == ["FE101", "FE102", "FE104"]
     assert v[0]["doc"] == "1023456789" and v[0]["cel"] == "3001234567"
     assert v[1]["doc"] == "79123456" and v[1]["cel"] == "3101234567"
     assert v[2]["doc"] is None and v[2]["cel"] is None
+    assert avisos["ventas_sin_factura"] == 1 and avisos["facturas_sin_fecha"] == 0
     assert "Ana" not in json.dumps(v, default=str)
 
 
@@ -243,15 +258,45 @@ def test_ventas_por_mes_de_venta_aunque_la_solicitud_sea_de_otro_mes():
     assert r["version"] == 2
 
 
-def test_facturacion_cuenta_fechas_de_venta_ilegibles():
-    contenido = _xlsx([(dt.datetime(2026, 11, 3), "A", 1, 3001112233, "PAUTA"),
-                       ("pendiente", "B", 2, 3001112234, "PAUTA"),   # algo escrito que no es fecha
-                       (None, "C", 3, 3001112235, "PAUTA")])          # vacía: no es venta, no es error
+@pytest.mark.parametrize("texto, esperado", [
+    ("FE882 / 30/11/26", ("FE882", dt.date(2026, 11, 30))),
+    ("FE879 / 30/11/26", ("FE879", dt.date(2026, 11, 30))),
+    ("fe 12-1/12/2026", ("FE12", dt.date(2026, 12, 1))),
+    ("ALQUILER", None),
+    ("", None),
+    (None, None),
+    ("FE900 / 31/02/26", None),  # fecha imposible
+])
+def test_factura_en_la_columna_credito_de_plan_separe(texto, esperado):
+    assert inventario.factura_plan_separe(texto) == esperado
+
+
+def test_ventas_son_las_facturas_de_facturacion_y_plan_separe_sin_repetir():
+    """Regla de negocio (dic-2026): moto con factura = moto vendida, en el mes de la factura."""
+    contenido = _xlsx(
+        [("FE870", dt.datetime(2026, 11, 20), dt.datetime(2026, 11, 18), "A", 1000001, 3001110001, "PAUTA"),
+         ("FE879", dt.datetime(2026, 11, 30), dt.datetime(2026, 11, 27), "B", 1000002, 3001110002, "META"),
+         ("FE880", "pendiente", None, "C", 1000003, 3001110003, "PAUTA")],          # factura sin fecha legible
+        plan=[("FE879 / 30/11/26", "B", "CC", 1000002, dt.datetime(2026, 11, 27), 3001110002, "META"),  # repetida
+              ("FE882 / 30/11/26", "D", "CC", 1000004, dt.datetime(2026, 11, 30), 3001110004, "REFERIDO/LISANIAS"),
+              ("ALQUILER", "E", "CC", 1000005, dt.datetime(2026, 11, 27), 3001110005, ""),            # no es venta
+              (None, "F", "PPT", 6529576, dt.datetime(2026, 12, 1), 3225104856, "META")])          # sin factura aún
     avisos = {}
-    assert len(inventario.leer_ventas(contenido, avisos)) == 1
-    assert avisos == {"fechas_venta_ilegibles": 1}
-    r = calcular([], [], {}, [], INICIO, avisos_lectura=avisos)
-    assert r["avisos"] == {"canal_venta_dudosos": 0, "fechas_venta_ilegibles": 1}
+    v = inventario.leer_ventas(contenido, avisos)
+    assert sorted(x["factura"] for x in v) == ["FE870", "FE879", "FE882"]
+    plan = [x for x in v if x["fuente"] == inventario.FUENTE_PLAN]
+    assert len(plan) == 1 and plan[0]["fecha"] == dt.date(2026, 11, 30) and plan[0]["doc"] == "1000004"
+    assert plan[0]["canal_texto"] == "REFERIDO/LISANIAS"
+    assert avisos == dict(facturas_sin_fecha=1, ventas_sin_factura=0, ventas_plan_separe=1, facturas_repetidas=1)
+    r = calcular(v, [], {}, [], INICIO, avisos_lectura=avisos)
+    assert sum(f["ventas"] for f in r["ventas"] if f["mes"] == "2026-11") == 3
+    assert r["calidad"][0]["ventas_plan_separe"] == 1
+    assert r["avisos"]["facturas_sin_fecha"] == 1
+
+
+def test_inventario_sin_pestana_plan_separe_sigue_funcionando():
+    contenido = _xlsx([("FE1", dt.datetime(2026, 11, 3), None, "A", 1, 3001112233, "PAUTA")])
+    assert len(inventario.leer_ventas(contenido)) == 1
 
 
 def test_leads_y_su_paso_a_solicitud():
@@ -322,7 +367,7 @@ def test_pagina_ventas_del_mes_y_aviso_de_fechas_ilegibles(monkeypatch):
               dict(fecha=dt.date(2026, 11, 12), doc="1000002", cel=None, canal_texto="PAUTA"),
               dict(fecha=dt.date(2026, 11, 20), doc="7777777", cel=None, canal_texto="REFERIDO/ANA")]
     resumen = calcular(ventas, sols, {}, [], INICIO, generado_en=dt.datetime(2026, 12, 3, 17),
-                       avisos_lectura={"fechas_venta_ilegibles": 2})
+                       avisos_lectura={"facturas_sin_fecha": 2, "ventas_sin_factura": 1})
     monkeypatch.setattr(almacen, "leer", lambda db: resumen)
     at = _abrir_marketing()
     assert not at.exception, [e.message for e in at.exception]
@@ -330,7 +375,8 @@ def test_pagina_ventas_del_mes_y_aviso_de_fechas_ilegibles(monkeypatch):
     assert not at.exception, [e.message for e in at.exception]
     html = " ".join(str(m.value) for m in at.markdown)
     assert "Ventas del mes" in html and "Solicitudes que compraron" in html
-    assert any("2 fila(s)" in str(w.value) for w in at.warning)
+    assert any("2 factura(s)" in str(w.value) for w in at.warning)
+    assert any("1 fila(s)" in str(i.value) for i in at.info)
 
 
 def test_pagina_con_resumen_viejo_sin_origen(monkeypatch):
