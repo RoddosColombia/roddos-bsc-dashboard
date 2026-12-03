@@ -1,5 +1,6 @@
 """Funnel de marketing: conversión de "Canal venta", lectura de Facturación, reglas de atribución,
 almacenamiento y la página. Todo con datos inventados (ningún test toca bases ni SharePoint)."""
+import collections
 import datetime as dt
 import io
 import json
@@ -205,6 +206,54 @@ def test_venta_sin_solicitud_usa_whatsapp_de_los_60_dias_previos():
     assert r["ventas"][0]["con_solicitud"] is False
 
 
+def test_ventas_por_mes_de_venta_aunque_la_solicitud_sea_de_otro_mes():
+    """Caso nov-2026: la tarjeta de cohorte decía 55 y Facturación 74. Las ventas se cuentan en el mes
+    de la VENTA, con su origen; las compras de cohorte siguen en el mes de la SOLICITUD."""
+    octubre = dt.datetime(2026, 10, 20, 15)
+    noviembre = dt.datetime(2026, 11, 5, 15)
+    sols = [sol("oct", creada=octubre, doc="1000001", cel="3000000001"),
+            sol("nov", creada=noviembre, doc="1000002", cel="3000000002"),
+            # 31-oct 11 p. m. en Colombia = 1-nov en UTC: cuenta como octubre (hora Colombia)
+            sol("borde", creada=dt.datetime(2026, 11, 1, 4), doc="1000003", cel="3000000003")]
+    ventas = [dict(fecha=dt.date(2026, 11, 10), doc="1000001", cel=None, canal_texto="PAUTA"),   # sol. de octubre
+              dict(fecha=dt.date(2026, 11, 12), doc="1000002", cel=None, canal_texto="PAUTA"),   # sol. de noviembre
+              dict(fecha=dt.date(2026, 11, 20), doc="7777777", cel=None, canal_texto="REFERIDO/ANA"),  # sin solicitud
+              dict(fecha=dt.date(2026, 10, 31), doc="1000003", cel=None, canal_texto="PAUTA")]   # borde de mes
+    r = calcular(ventas, sols, {}, [], INICIO)
+
+    por_mes = collections.defaultdict(collections.Counter)
+    for f in r["ventas"]:
+        por_mes[f["mes"]][f["origen"]] += f["ventas"]
+    assert sum(por_mes["2026-11"].values()) == 3                      # las 3 ventas de noviembre
+    assert por_mes["2026-11"] == {calculo.ORIGEN_MISMO_MES: 1, calculo.ORIGEN_MESES_ANTERIORES: 1,
+                                  calculo.ORIGEN_SIN_SOLICITUD: 1}
+    assert por_mes["2026-10"] == {calculo.ORIGEN_MISMO_MES: 1}        # el mes va en hora de Colombia
+
+    compras = collections.Counter()
+    for f in r["cohortes"]:
+        if f["modelo"] == "primer":
+            compras[f["mes"]] += f["compras"]
+    assert compras["2026-11"] == 1 and compras["2026-10"] == 2         # cohorte: la de octubre que compró en nov. cuenta en octubre
+
+    dias = {(f["mes"], f["origen"]): (f["dias"], f["ventas"]) for f in r["demoras"]}
+    assert dias[("2026-11", calculo.ORIGEN_MESES_ANTERIORES)] == (21, 1)   # 20-oct → 10-nov
+    assert dias[("2026-11", calculo.ORIGEN_MISMO_MES)] == (7, 1)
+    assert dias[("2026-10", calculo.ORIGEN_MISMO_MES)] == (0, 1)           # compró el mismo día
+    assert all(f["origen"] != calculo.ORIGEN_SIN_SOLICITUD for f in r["demoras"])
+    assert r["version"] == 2
+
+
+def test_facturacion_cuenta_fechas_de_venta_ilegibles():
+    contenido = _xlsx([(dt.datetime(2026, 11, 3), "A", 1, 3001112233, "PAUTA"),
+                       ("pendiente", "B", 2, 3001112234, "PAUTA"),   # algo escrito que no es fecha
+                       (None, "C", 3, 3001112235, "PAUTA")])          # vacía: no es venta, no es error
+    avisos = {}
+    assert len(inventario.leer_ventas(contenido, avisos)) == 1
+    assert avisos == {"fechas_venta_ilegibles": 1}
+    r = calcular([], [], {}, [], INICIO, avisos_lectura=avisos)
+    assert r["avisos"] == {"canal_venta_dudosos": 0, "fechas_venta_ilegibles": 1}
+
+
 def test_leads_y_su_paso_a_solicitud():
     leads = [dict(primer=T, cel="3001112233", fuente=calculo.META_ANUNCIO_WA, campana="ad 1"),
              dict(primer=T, cel=None, fuente="Instagram (mensaje directo)", campana=""),
@@ -259,4 +308,39 @@ def test_pagina_con_datos(monkeypatch):
     assert not at.exception, [e.message for e in at.exception]
     textos = " ".join(str(s.value) for s in at.subheader)
     assert "¿Qué canal convierte en venta?" in textos and "Calidad del dato" in textos
+    assert "¿De dónde salen las ventas del mes?" in textos
     assert any("20/09/2026" in str(c.value) for c in at.caption)
+    # la otra vista del bloque de canales también abre
+    at.radio(key="mk_vista").set_value("Mes de la solicitud (conversión)").run()
+    assert not at.exception, [e.message for e in at.exception]
+
+
+def test_pagina_ventas_del_mes_y_aviso_de_fechas_ilegibles(monkeypatch):
+    octubre, noviembre = dt.datetime(2026, 10, 20, 15), dt.datetime(2026, 11, 5, 15)
+    sols = [sol("oct", creada=octubre, doc="1000001"), sol("nov", creada=noviembre, doc="1000002")]
+    ventas = [dict(fecha=dt.date(2026, 11, 10), doc="1000001", cel=None, canal_texto="PAUTA"),
+              dict(fecha=dt.date(2026, 11, 12), doc="1000002", cel=None, canal_texto="PAUTA"),
+              dict(fecha=dt.date(2026, 11, 20), doc="7777777", cel=None, canal_texto="REFERIDO/ANA")]
+    resumen = calcular(ventas, sols, {}, [], INICIO, generado_en=dt.datetime(2026, 12, 3, 17),
+                       avisos_lectura={"fechas_venta_ilegibles": 2})
+    monkeypatch.setattr(almacen, "leer", lambda db: resumen)
+    at = _abrir_marketing()
+    assert not at.exception, [e.message for e in at.exception]
+    at.multiselect(key="mk_meses").set_value(["2026-11"]).run()
+    assert not at.exception, [e.message for e in at.exception]
+    html = " ".join(str(m.value) for m in at.markdown)
+    assert "Ventas del mes" in html and "Solicitudes que compraron" in html
+    assert any("2 fila(s)" in str(w.value) for w in at.warning)
+
+
+def test_pagina_con_resumen_viejo_sin_origen(monkeypatch):
+    """Hasta que corra el cálculo nuevo, la base tiene un resumen versión 1 (sin origen ni demoras)."""
+    ventas = [dict(fecha=dt.date(2026, 9, 12), doc="111111", cel=None, canal_texto="PAUTA")]
+    resumen = calcular(ventas, [sol()], {}, [], INICIO, generado_en=dt.datetime(2026, 9, 20, 11))
+    resumen["version"] = 1
+    resumen.pop("demoras")
+    for f in resumen["ventas"]:
+        f.pop("origen")
+    monkeypatch.setattr(almacen, "leer", lambda db: resumen)
+    at = _abrir_marketing()
+    assert not at.exception, [e.message for e in at.exception]

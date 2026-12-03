@@ -13,6 +13,11 @@ Modelo (docs/investigacion/09-modelo-atribucion-funnel.md en CRM-RODDOS):
     RODDOS (le escribimos primero) → visita al sitio sin campaña → sin origen.
   - Venta sin solicitud: el mismo criterio con la fecha de la venta y ventana de 60 días.
   - Fechas: nunca se estiman. Los meses van en hora de Colombia.
+
+Dos formas de contar las compras (versión 2, dic-2026):
+  - Cohortes: compras en el mes de la SOLICITUD (mide la calidad de las solicitudes de cada mes).
+  - Ventas: TODAS las ventas de Facturación en el mes de la VENTA, con su origen (solicitud del
+    mismo mes, de meses anteriores o sin solicitud) y los días entre la solicitud y la compra.
 """
 import collections
 import datetime as dt
@@ -47,6 +52,12 @@ WA_ENLACE_OTRO = "WhatsApp · enlace sin tipo"
 FUENTES_META = {"fb", "facebook", "ig", "instagram", "meta", "an", "audience_network", "messenger"}
 FUENTES_GOOGLE = {"google", "adwords", "youtube"}
 MEDIOS_PAGOS = {"cpc", "ppc", "paid", "paidsearch", "paid_search", "display", "video"}
+
+# Origen de cada venta, según el mes de la solicitud con la que se unió
+ORIGEN_MISMO_MES = "Solicitud del mismo mes"
+ORIGEN_MESES_ANTERIORES = "Solicitud de meses anteriores"
+ORIGEN_SIN_SOLICITUD = "Sin solicitud en roddos.com"
+ORIGENES = (ORIGEN_MISMO_MES, ORIGEN_MESES_ANTERIORES, ORIGEN_SIN_SOLICITUD)
 
 
 def mes_co(t):
@@ -161,12 +172,26 @@ def unir_ventas(ventas, solicitudes):
     return unidas, via
 
 
+def origen_venta(venta, solicitud):
+    """→ (origen, días entre la solicitud y la compra o None). La solicitud puede ser hasta 1 día
+    posterior a la venta (ver unir_ventas): eso cuenta como mismo mes y 0 días."""
+    if solicitud is None:
+        return ORIGEN_SIN_SOLICITUD, None
+    dia_solicitud = (solicitud["creada"] + UTC_A_CO).date()
+    dias = max(0, (venta["fecha"] - dia_solicitud).days)
+    mes_sol = dia_solicitud.strftime("%Y-%m")
+    origen = ORIGEN_MESES_ANTERIORES if mes_sol < mes_co(venta["fecha"]) else ORIGEN_MISMO_MES
+    return origen, dias
+
+
 def _filas(contador, campos):
     return [dict(zip(campos, k), **v) for k, v in sorted(contador.items())]
 
 
-def calcular(ventas, solicitudes, wa, leads, inicio, generado_en=None):
+def calcular(ventas, solicitudes, wa, leads, inicio, generado_en=None, avisos_lectura=None):
     """Totales del funnel desde `inicio` (datetime UTC). Ver el docstring del módulo.
+
+    avisos_lectura: lo que avisó la lectura de Facturación (p. ej. fechas de venta ilegibles).
 
     ventas: [{fecha: date, doc, cel, canal_texto}]
     solicitudes: [{id, creada: datetime UTC, estado, doc, cel, atr: attribution}]
@@ -203,6 +228,7 @@ def calcular(ventas, solicitudes, wa, leads, inicio, generado_en=None):
         q["con_celular"] += bool(s.get("cel"))
 
     ventas_tabla = collections.defaultdict(collections.Counter)
+    demoras = collections.defaultdict(collections.Counter)
     dudosos = 0
     for i, v in enumerate(ventas):
         if inicio_dia_utc(v["fecha"]) < inicio:
@@ -216,7 +242,10 @@ def calcular(ventas, solicitudes, wa, leads, inicio, generado_en=None):
             medido = atribuir(v.get("cel"), None, inicio_dia_utc(v["fecha"]) + dt.timedelta(days=1),
                               wa, VENTANA_VENTA)[0]
         m = mes_co(v["fecha"])
-        ventas_tabla[(m, medido, declarado, s is not None)]["ventas"] += 1
+        origen, dias = origen_venta(v, s)
+        ventas_tabla[(m, medido, declarado, s is not None, origen)]["ventas"] += 1
+        if dias is not None:
+            demoras[(m, origen, dias)]["ventas"] += 1
         q = calidad[(m,)]
         q["ventas"] += 1
         q["ventas_con_solicitud"] += s is not None
@@ -234,13 +263,14 @@ def calcular(ventas, solicitudes, wa, leads, inicio, generado_en=None):
         c["con_solicitud"] += bool(lead.get("cel")) and lead["cel"] in celulares_con_solicitud
 
     return dict(
-        version=1,
+        version=2,
         generado_en=generado_en or dt.datetime.now(dt.timezone.utc).replace(tzinfo=None),
         desde=inicio,
         cohortes=_filas(cohortes, ("mes", "modelo", "canal")),
         campanas=_filas(campanas, ("mes", "canal", "campana")),
-        ventas=_filas(ventas_tabla, ("mes", "canal_medido", "canal_declarado", "con_solicitud")),
+        ventas=_filas(ventas_tabla, ("mes", "canal_medido", "canal_declarado", "con_solicitud", "origen")),
+        demoras=_filas(demoras, ("mes", "origen", "dias")),
         leads=_filas(leads_tabla, ("mes", "fuente", "campana")),
         calidad=_filas(calidad, ("mes",)),
-        avisos=dict(canal_venta_dudosos=dudosos),
+        avisos=dict(canal_venta_dudosos=dudosos, **(avisos_lectura or {})),
     )

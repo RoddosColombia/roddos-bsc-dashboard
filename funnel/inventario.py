@@ -53,8 +53,11 @@ def _normalizar_encabezado(v):
     return re.sub(r"\s+", " ", str(v or "")).strip().lower()
 
 
-def leer_ventas(contenido):
-    """contenido: bytes del .xlsx. Devuelve [{fecha: date, doc, cel, canal_texto}] (sin nombres)."""
+def leer_ventas(contenido, avisos=None):
+    """contenido: bytes del .xlsx. Devuelve [{fecha: date, doc, cel, canal_texto}] (sin nombres).
+
+    avisos (dict opcional): se llena con fechas_venta_ilegibles = filas que tienen algo en
+    "Fecha venta" pero no se pudo leer como fecha (esas ventas NO se cuentan: hay que corregirlas)."""
     try:
         wb = openpyxl.load_workbook(io.BytesIO(contenido), read_only=True, data_only=True)
     except Exception as e:  # archivo dañado o que no es Excel
@@ -69,16 +72,19 @@ def leer_ventas(contenido):
         raise ErrorInventario(f"En la pestaña '{HOJA}' faltan las columnas {faltan}.")
     i_f, i_d, i_c, i_k = (idx[_normalizar_encabezado(c)] for c in (COL_FECHA, COL_DOC, COL_CEL, COL_CANAL))
 
-    ventas = []
+    ventas, ilegibles = [], 0
     for fila in filas:
         def celda(i):
             return fila[i] if i < len(fila) else None
         f = fecha(celda(i_f))
         if not f:
+            ilegibles += str(celda(i_f) or "").strip() != ""
             continue
         ventas.append(dict(fecha=f, doc=documento(celda(i_d)), cel=celular(celda(i_c)),
                            canal_texto=str(celda(i_k) or "").strip()))
     wb.close()
+    if avisos is not None:
+        avisos["fechas_venta_ilegibles"] = ilegibles
     return ventas
 
 
