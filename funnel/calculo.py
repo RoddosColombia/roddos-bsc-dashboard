@@ -16,7 +16,7 @@ Modelo (docs/investigacion/09-modelo-atribucion-funnel.md en CRM-RODDOS):
 
 Dos formas de contar las compras (versión 2, dic-2026):
   - Cohortes: compras en el mes de la SOLICITUD (mide la calidad de las solicitudes de cada mes).
-  - Ventas: TODAS las ventas de Facturación en el mes de la VENTA, con su origen (solicitud del
+  - Ventas: TODAS las motos facturadas (Facturación + Plan separe) en el mes de la FACTURA, con su origen (solicitud del
     mismo mes, de meses anteriores o sin solicitud) y los días entre la solicitud y la compra.
 """
 import collections
@@ -251,6 +251,7 @@ def calcular(ventas, solicitudes, wa, leads, inicio, generado_en=None, avisos_le
         q["ventas_con_solicitud"] += s is not None
         q["ventas_por_documento"] += via.get(i) == "documento"
         q["ventas_con_documento"] += bool(v.get("doc"))
+        q["ventas_plan_separe"] += v.get("fuente") == "Plan separe"
 
     celulares_con_solicitud = {s["cel"] for s in solicitudes if s.get("cel")}
     leads_tabla = collections.defaultdict(collections.Counter)

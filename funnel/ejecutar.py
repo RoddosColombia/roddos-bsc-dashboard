@@ -77,7 +77,7 @@ def imprimir(resumen):
     por_mes = collections.defaultdict(collections.Counter)
     for f in resumen["ventas"]:
         por_mes[f["mes"]][f["origen"]] += f["ventas"]
-    print("\nVentas por mes de VENTA (Facturación):")
+    print("\nVentas (motos con factura, Facturación + Plan separe) por mes de FACTURA:")
     for mes, c in sorted(por_mes.items()):
         print(f"  {mes}  total {sum(c.values()):4}  ·  " + "  ·  ".join(f"{k}: {c[k]}" for k in calculo.ORIGENES))
     lds = collections.defaultdict(collections.Counter)
