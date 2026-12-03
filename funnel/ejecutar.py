@@ -53,13 +53,14 @@ def calcular_todo(xlsx=None):
             _requerida("SHAREPOINT_TENANT_ID"), _requerida("SHAREPOINT_CLIENT_ID"),
             _requerida("SHAREPOINT_CLIENT_SECRET"), os.environ.get("SHAREPOINT_SITIO", SITIO),
             os.environ.get("INVENTARIO_RUTA", RUTA_INVENTARIO))
-    ventas = inventario.leer_ventas(contenido)
+    avisos_lectura = {}
+    ventas = inventario.leer_ventas(contenido, avisos_lectura)
     sols = fuentes.solicitudes(_db("RODDOS_WEB_FUNNEL_URI", "RODDOS_WEB_DB", "roddos"))
     crm = _db("CRM_FUNNEL_URI", "CRM_DB", "crm_roddos")
     wa = fuentes.whatsapp_por_celular(crm, fuentes.celulares_de_interes(ventas, sols))
     lds = fuentes.leads(crm, INICIO)
     print("Fuentes leídas:", fuentes.resumen_fuentes(ventas, sols, wa, lds))
-    return calculo.calcular(ventas, sols, wa, lds, INICIO)
+    return calculo.calcular(ventas, sols, wa, lds, INICIO, avisos_lectura=avisos_lectura)
 
 
 def imprimir(resumen):
@@ -73,6 +74,12 @@ def imprimir(resumen):
     for canal, c in sorted(tot.items(), key=lambda x: -x[1]["solicitudes"]):
         print(f"  {canal:32} solicitudes {c['solicitudes']:4}  aprobados {c['aprobados']:4}  compras {c['compras']:4}"
               f"  ({100 * c['compras'] / max(c['solicitudes'], 1):.0f}% solicitud→compra)")
+    por_mes = collections.defaultdict(collections.Counter)
+    for f in resumen["ventas"]:
+        por_mes[f["mes"]][f["origen"]] += f["ventas"]
+    print("\nVentas por mes de VENTA (Facturación):")
+    for mes, c in sorted(por_mes.items()):
+        print(f"  {mes}  total {sum(c.values()):4}  ·  " + "  ·  ".join(f"{k}: {c[k]}" for k in calculo.ORIGENES))
     lds = collections.defaultdict(collections.Counter)
     for f in resumen["leads"]:
         lds[f["fuente"]].update({k: f[k] for k in ("leads", "con_solicitud")})
